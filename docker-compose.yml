@@ -1,0 +1,15 @@
+services:
+  web:
+    build: .
+    image: score-reversal-check:latest
+    ports:
+      - "8000:8000"
+    volumes:
+      - score_data:/data
+    environment:
+      DB_PATH: /data/scores.db
+      SECRET_KEY: change-me-in-production
+    restart: unless-stopped
+
+volumes:
+  score_data:

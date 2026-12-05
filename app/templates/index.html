@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>评分反转对核对</title>
+  <style>
+    :root {
+      --line: #d8dee6;
+      --bg: #f5f7fa;
+      --card: #ffffff;
+      --primary: #2563eb;
+      --danger: #b91c1c;
+      --ok: #15803d;
+      --muted: #6b7280;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 32px 16px; background: var(--bg);
+      font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+        system-ui, -apple-system, sans-serif;
+      color: #1f2937; line-height: 1.6;
+    }
+    .wrap { max-width: 920px; margin: 0 auto; }
+    h1 { font-size: 24px; margin: 0 0 4px; }
+    .sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+    .card {
+      background: var(--card); border: 1px solid var(--line);
+      border-radius: 10px; padding: 20px 24px; margin-bottom: 20px;
+    }
+    .card h2 { font-size: 17px; margin: 0 0 12px; }
+    table.meta { width: 100%; border-collapse: collapse; font-size: 14px; }
+    table.meta th, table.meta td {
+      border: 1px solid var(--line); padding: 8px 10px; text-align: left;
+    }
+    table.meta th { background: #f0f3f8; width: 110px; }
+    form.inline { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    input[type="number"], input[type="file"] {
+      padding: 8px 10px; border: 1px solid var(--line);
+      border-radius: 6px; font-size: 14px; background: #fff;
+    }
+    input[type="number"] { width: 110px; }
+    button {
+      padding: 8px 16px; border: 0; border-radius: 6px;
+      background: var(--primary); color: #fff; font-size: 14px;
+      cursor: pointer;
+    }
+    button.secondary { background: #475569; }
+    button:hover { opacity: 0.9; }
+    .hint { color: var(--muted); font-size: 13px; margin-top: 8px; }
+    .flash { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
+    .flash.success { background: #ecfdf5; color: var(--ok); border: 1px solid #a7f3d0; }
+    .flash.error { background: #fef2f2; color: var(--danger); border: 1px solid #fecaca; }
+    .result {
+      border: 1px solid var(--line); border-radius: 8px;
+      padding: 16px; background: #fbfdff;
+    }
+    .result .big { font-size: 22px; font-weight: 700; color: var(--primary); }
+    table.pair { margin-top: 12px; border-collapse: collapse; font-size: 14px; }
+    table.pair th, table.pair td {
+      border: 1px solid var(--line); padding: 6px 12px; text-align: center;
+    }
+    table.pair th { background: #f0f3f8; }
+    .muted { color: var(--muted); font-size: 13px; }
+    code { background: #eef2f7; padding: 1px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>新旧评分反转对核对</h1>
+  <p class="sub">
+    输入旧评分数区间，统计该区间内两版都有分的答卷中，旧评与新评高低恰好相反的答卷对数。
+    分数为 0～100 的整数，任一版同分均不计入。
+  </p>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+      <div class="flash {{ category }}">{{ message }}</div>
+    {% endfor %}
+  {% endwith %}
+
+  <div class="card">
+    <h2>当前已提交数据状态</h2>
+    <table class="meta">
+      <tr>
+        <th>评分表</th><th>记录数</th><th>最近换报文件</th><th>换报时间（UTC）</th>
+      </tr>
+      <tr>
+        <td>旧评</td>
+        <td>{{ meta['scores_old'].row_count }}</td>
+        <td>{{ meta['scores_old'].filename or '—' }}</td>
+        <td>{{ meta['scores_old'].uploaded_at or '—' }}</td>
+      </tr>
+      <tr>
+        <td>新评</td>
+        <td>{{ meta['scores_new'].row_count }}</td>
+        <td>{{ meta['scores_new'].filename or '—' }}</td>
+        <td>{{ meta['scores_new'].uploaded_at or '—' }}</td>
+      </tr>
+    </table>
+    <form class="inline" method="post" action="{{ url_for('load_sample') }}" style="margin-top:14px">
+      <button type="submit" class="secondary">载入随附样例数据</button>
+      <span class="hint">样例文件：
+        <code>app/static/samples/sample_old.csv</code>、
+        <code>sample_new.csv</code>
+      </span>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>整表换报（旧评 / 新评）</h2>
+    <p class="hint" style="margin-top:0">
+      CSV 两列：<code>答卷号,分数</code>，可含表头；整表替换，校验失败或写入失败时保留原表，查询照常。
+    </p>
+    <form class="inline" method="post" action="{{ url_for('upload', table_name='scores_old') }}"
+          enctype="multipart/form-data" style="margin-bottom:14px">
+      <strong>旧评 CSV：</strong>
+      <input type="file" name="csv_file" accept=".csv,text/csv" required>
+      <button type="submit">整表换报旧评</button>
+    </form>
+    <form class="inline" method="post" action="{{ url_for('upload', table_name='scores_new') }}"
+          enctype="multipart/form-data">
+      <strong>新评 CSV：</strong>
+      <input type="file" name="csv_file" accept=".csv,text/csv" required>
+      <button type="submit">整表换报新评</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>区间查询</h2>
+    <form class="inline" method="post" action="{{ url_for('query') }}">
+      <label>旧评分数区间（含首尾）：</label>
+      <input type="number" name="low" min="0" max="100" required
+             value="{{ form.low if form else '' }}" placeholder="起点">
+      <span>～</span>
+      <input type="number" name="high" min="0" max="100" required
+             value="{{ form.high if form else '' }}" placeholder="终点">
+      <button type="submit">统计反转对</button>
+    </form>
+    <p class="hint">只比较区间内旧评、新评两版都有分的答卷；每次查询基于同一已提交快照读取两张表。</p>
+
+    {% if stats %}
+      <div class="result" style="margin-top:16px">
+        <div>查询区间（旧评，含首尾）：
+          <strong>{{ form.low }} ～ {{ form.high }}</strong>
+        </div>
+        <div style="margin-top:8px">
+          参算答卷数：<span class="big">{{ stats.paper_count }}</span>
+          　反转对数：<span class="big">{{ stats.reversal_pairs }}</span>
+        </div>
+        <p class="muted" style="margin-bottom:0">
+          反转对数由树状数组按分数桶聚合计数，未逐对枚举答卷。
+        </p>
+        {% if example %}
+          <table class="pair">
+            <tr><th>复核样例</th><th>答卷号</th><th>旧评分</th><th>新评分</th></tr>
+            <tr>
+              <td>答卷 A（旧评较低）</td>
+              <td>{{ example[0].paper_id }}</td>
+              <td>{{ example[0].old_score }}</td>
+              <td>{{ example[0].new_score }}</td>
+            </tr>
+            <tr>
+              <td>答卷 B（旧评较高）</td>
+              <td>{{ example[1].paper_id }}</td>
+              <td>{{ example[1].old_score }}</td>
+              <td>{{ example[1].new_score }}</td>
+            </tr>
+          </table>
+          <p class="muted">
+            即旧评 A({{ example[0].old_score }}) &lt; B({{ example[1].old_score }})，
+            新评 A({{ example[0].new_score }}) &gt; B({{ example[1].new_score }})，
+            高低关系恰好相反。
+          </p>
+        {% else %}
+          <p class="muted" style="margin-top:10px">该区间没有反转对，无需复核样例。</p>
+        {% endif %}
+      </div>
+    {% endif %}
+  </div>
+</div>
+</body>
+</html>
