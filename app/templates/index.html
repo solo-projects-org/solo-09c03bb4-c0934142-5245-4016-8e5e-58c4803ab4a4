@@ -63,6 +63,12 @@
     table.pair th { background: #f0f3f8; }
     .muted { color: var(--muted); font-size: 13px; }
     code { background: #eef2f7; padding: 1px 6px; border-radius: 4px; }
+    .badge {
+      display: inline-block; margin-left: 8px; padding: 2px 10px;
+      border-radius: 999px; font-size: 12px; font-weight: 600; vertical-align: middle;
+    }
+    .badge.reused { background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe; }
+    .badge.fresh { background: #ecfdf5; color: var(--ok); border: 1px solid #a7f3d0; }
   </style>
 </head>
 <body>
@@ -137,19 +143,37 @@
              value="{{ form.high if form else '' }}" placeholder="终点">
       <button type="submit">统计反转对</button>
     </form>
-    <p class="hint">只比较区间内旧评、新评两版都有分的答卷；每次查询基于同一已提交快照读取两张表。</p>
+    <p class="hint">
+      只比较区间内旧评、新评两版都有分的答卷；计数直接读取 (旧分, 新分) 汇总表，
+      每次查询基于同一已提交快照。同区间分布指纹不变时直接复用上次反转对数。
+    </p>
 
     {% if stats %}
       <div class="result" style="margin-top:16px">
         <div>查询区间（旧评，含首尾）：
           <strong>{{ form.low }} ～ {{ form.high }}</strong>
+          {% if source %}
+            {% if source.reused %}
+              <span class="badge reused">复用已算计数</span>
+            {% else %}
+              <span class="badge fresh">按当前分布新算</span>
+            {% endif %}
+          {% endif %}
         </div>
         <div style="margin-top:8px">
           参算答卷数：<span class="big">{{ stats.paper_count }}</span>
           　反转对数：<span class="big">{{ stats.reversal_pairs }}</span>
         </div>
+        {% if source %}
+          <p class="muted" style="margin-bottom:0">
+            本次出数时间（UTC）：{{ source.computed_at }}
+            {% if source.reused %}（复用上次出数时间）{% endif %}
+            ｜ 分布指纹：<code>{{ source.signature[:16] }}…</code>
+          </p>
+        {% endif %}
         <p class="muted" style="margin-bottom:0">
-          反转对数由树状数组按分数桶聚合计数，未逐对枚举答卷。
+          反转对数由树状数组按 (旧分, 新分) 分数桶聚合计数，未逐对枚举答卷；
+          同一区间每种分数组合的参算人数与上次一致时直接复用，组合人数变化则重新计数。
         </p>
         {% if example %}
           <table class="pair">

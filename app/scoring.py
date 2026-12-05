@@ -4,13 +4,19 @@
 - CSV 两列：匿名答卷号、分数（0～100 整数），允许带表头。
 - 反转对：两份评分都在区间内、答卷号不同，旧评 A 高于 B 而新评 A 低于 B
   （或反之），即旧评与新评的高低关系恰好相反；任一版同分都不算。
-- 统计算法用树状数组（Fenwick tree）按分数桶聚合，时间 O(n log 101)，
-  只累计"对的数量"，不逐对枚举。
+- 统计算法用树状数组（Fenwick tree）按分数桶聚合，时间 O(k log 101)，
+  k 为不同 (旧分, 新分) 组合数，只累计"对的数量"，不逐对枚举。
+
+本模块提供两个入口，统计口径完全一致：
+- ``count_reversals``：逐卷 (paper_id, old, new) 输入，复核样例直接携带答卷号。
+- ``count_reversals_from_distribution``：按 (旧分, 新分, 人数) 汇总输入，
+  复核样例只返回两个分数桶；真实答卷号由持久化层在同一快照内补取。
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -78,7 +84,7 @@ def parse_score_csv(content: bytes) -> List[ScoreRow]:
                 f"答卷号 {paper_id} 在第 {seen[paper_id]} 行和第 {line_no} 行重复"
             )
         seen[paper_id] = line_no
-        rows.append(ScoreRow(paper_id=paper_id, score=score))
+        rows.append(ScoreRow(paper_id, score))
 
     if not rows:
         raise CSVParseError("未解析到任何有效评分记录，请检查表头与数据行")
@@ -108,8 +114,38 @@ class ReversalResult:
     example: Optional[Tuple[PaperScores, PaperScores]]  # 一对复核样例，可为空
 
 
+@dataclass(frozen=True)
+class DistributionReversalResult:
+    """按 (旧分, 新分) 分布计数得到的结果。
+
+    ``example_buckets`` 给出构成一对真实反转的两个分数桶：
+    第 1 个桶旧评低、新评高，第 2 个桶旧评高、新评低；
+    具体答卷号由调用方在同一数据库快照内补取。
+    """
+
+    paper_count: int
+    reversal_pairs: int
+    example_buckets: Optional[Tuple[Tuple[int, int], Tuple[int, int]]]
+
+
+def distribution_signature(
+    distribution: Sequence[Tuple[int, int, int]],
+) -> str:
+    """对 (旧分, 新分, 参算人数) 分布生成稳定指纹。
+
+    先按 (旧分, 新分) 排序再逐行哈希，因此同一分布无论 SQL 返回顺序如何，
+    指纹都相同；任一组分数或人数变化都会改变指纹。
+    """
+    digest = hashlib.sha256()
+    for old_score, new_score, cnt in sorted(
+        (int(o), int(n), int(c)) for o, n, c in distribution
+    ):
+        digest.update(f"{old_score},{new_score},{cnt}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def count_reversals(pairs: Sequence[Tuple[str, int, int]]) -> ReversalResult:
-    """统计反转对数。
+    """统计反转对数（逐卷入口，保留原有口径）。
 
     :param pairs: (答卷号, 旧评分, 新评分)，调用方已保证旧评落在查询区间且
                   两版都有分。本函数不再按区间过滤；内部按旧评分排序后处理，
@@ -120,7 +156,7 @@ def count_reversals(pairs: Sequence[Tuple[str, int, int]]) -> ReversalResult:
         # 单份答卷无法构成任何对，也没有可复核的反转样例。
         return ReversalResult(paper_count=n, reversal_pairs=0, example=None)
 
-    pairs = sorted(pairs, key=lambda item: (item[1], item[0]))
+    ordered = sorted(pairs, key=lambda item: (item[1], item[0]))
 
     # 按旧评分升序处理。维护已处理答卷在"新评分"上的桶计数。
     # 当前答卷旧评严格大于此前所有答卷（同旧评分桶处理），
@@ -134,9 +170,9 @@ def count_reversals(pairs: Sequence[Tuple[str, int, int]]) -> ReversalResult:
     i = 0
     while i < n:
         j = i
-        while j < n and pairs[j][1] == pairs[i][1]:
+        while j < n and ordered[j][1] == ordered[i][1]:
             j += 1
-        group = pairs[i:j]
+        group = ordered[i:j]
         # 同一旧评分的答卷之间旧评同分，不可能互为反转对：先查询后入桶。
         for paper_id, old_score, new_score in group:
             # 已入桶答卷中新评 > new_score 的数量（prefix_sum 含等于，故相减得严格大于）
@@ -162,9 +198,83 @@ def count_reversals(pairs: Sequence[Tuple[str, int, int]]) -> ReversalResult:
     return ReversalResult(paper_count=n, reversal_pairs=total, example=example)
 
 
+def count_reversals_from_distribution(
+    distribution: Sequence[Tuple[int, int, int]],
+) -> DistributionReversalResult:
+    """按 (旧分, 新分, 人数) 汇总分布统计反转对数。
+
+    与 :func:`count_reversals` 同一统计口径，只是把逐卷数据预先聚合成桶：
+    同一 (旧分, 新分) 桶内的答卷两版分数都相同，彼此不可能成反转对。
+
+    - 按旧评分升序、同旧评分桶先统一查询再统一入桶（旧评同分互不成对）；
+    - 桶 (o, n) 人数为 c，其贡献反转对数 = c × 已入桶且新评严格大于 n 的人数；
+    - 复核样例只记录两个真实存在的分数桶，答卷号由持久化层补取。
+    """
+    paper_count = sum(int(c) for _, _, c in distribution)
+    if paper_count < 2:
+        return DistributionReversalResult(
+            paper_count=paper_count, reversal_pairs=0, example_buckets=None
+        )
+
+    # 合并潜在重复键并按 (旧分, 新分) 排序，处理不依赖调用方顺序。
+    merged: Dict[Tuple[int, int], int] = {}
+    for old_score, new_score, cnt in distribution:
+        key = (int(old_score), int(new_score))
+        merged[key] = merged.get(key, 0) + int(cnt)
+    ordered = sorted(merged.items())
+
+    bit = Fenwick(MAX_SCORE + 1)
+    # 每个新评分桶留一个 (旧分, 新分) 代表桶，用于取复核样例。
+    sample_bucket_by_new_score: Dict[int, Tuple[int, int]] = {}
+
+    total = 0
+    example_buckets: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
+    i = 0
+    n_groups = len(ordered)
+    while i < n_groups:
+        j = i
+        while j < n_groups and ordered[j][0][0] == ordered[i][0][0]:
+            j += 1
+        group = ordered[i:j]
+        # 同旧评分桶先查询后入桶：旧评同分的答卷互不成对。
+        for (old_score, new_score), cnt in group:
+            greater = bit.total() - bit.prefix_sum(new_score)
+            total += cnt * greater
+            if example_buckets is None and greater > 0:
+                higher_bucket = _find_bucket_with_higher_new_score(
+                    sample_bucket_by_new_score, new_score
+                )
+                if higher_bucket is not None:
+                    example_buckets = (
+                        higher_bucket,                 # 旧评低、新评高
+                        (old_score, new_score),        # 旧评高、新评低
+                    )
+        for (old_score, new_score), cnt in group:
+            bit.add(new_score, cnt)
+            sample_bucket_by_new_score.setdefault(
+                new_score, (old_score, new_score)
+            )
+        i = j
+
+    return DistributionReversalResult(
+        paper_count=paper_count,
+        reversal_pairs=total,
+        example_buckets=example_buckets,
+    )
+
+
 def _find_sample_with_higher_new_score(
     samples: Dict[int, Tuple[str, int, int]], threshold: int
 ) -> Optional[Tuple[str, int, int]]:
+    for new_score in range(threshold + 1, MAX_SCORE + 1):
+        if new_score in samples:
+            return samples[new_score]
+    return None
+
+
+def _find_bucket_with_higher_new_score(
+    samples: Dict[int, Tuple[int, int]], threshold: int
+) -> Optional[Tuple[int, int]]:
     for new_score in range(threshold + 1, MAX_SCORE + 1):
         if new_score in samples:
             return samples[new_score]

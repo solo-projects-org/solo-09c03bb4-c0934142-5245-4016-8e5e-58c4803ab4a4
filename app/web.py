@@ -18,8 +18,8 @@ from flask import (
 
 from .db import (
     connect,
-    fetch_pairs_in_range,
     init_db,
+    query_range,
     replace_table,
     table_meta,
 )
@@ -27,7 +27,6 @@ from .scoring import (
     CSVParseError,
     MAX_SCORE,
     MIN_SCORE,
-    count_reversals,
     parse_score_csv,
 )
 
@@ -67,6 +66,7 @@ def create_app(db_path: str | None = None) -> Flask:
             form=results.get("form"),
             stats=results.get("stats"),
             example=results.get("example"),
+            source=results.get("source"),
         )
 
     @app.route("/upload/<table_name>", methods=["POST"])
@@ -140,8 +140,7 @@ def create_app(db_path: str | None = None) -> Flask:
             return redirect(url_for("index"))
 
         with get_conn() as conn:
-            pairs = fetch_pairs_in_range(conn, low, high)
-        result = count_reversals(pairs)
+            result = query_range(conn, low, high)
 
         # 结果暂存在 session 中，首页渲染一次后即清空（Post/Redirect/Get）。
         _store_pending_results(
@@ -152,6 +151,11 @@ def create_app(db_path: str | None = None) -> Flask:
                     "reversal_pairs": result.reversal_pairs,
                 },
                 "example": result.example,
+                "source": {
+                    "reused": result.reused,
+                    "computed_at": result.computed_at,
+                    "signature": result.signature,
+                },
             }
         )
         return redirect(url_for("index"))
